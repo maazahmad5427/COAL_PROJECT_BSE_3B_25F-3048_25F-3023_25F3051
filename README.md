@@ -12,4 +12,4 @@ A 16-bit x86 Real Mode Super Mario platformer written in NASM assembly for VGA M
 
 ## Build & Run
 ```bash
-nasm -f bin mario.asm -o mario.com
+nasm mario.asm -o mario.com
