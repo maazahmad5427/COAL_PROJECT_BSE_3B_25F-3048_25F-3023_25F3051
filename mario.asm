@@ -2973,3 +2973,495 @@ DrawMarioSprite:
     pop bx
     pop ax
     ret
+
+DrawTileAt:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+
+    mov ax, [bp + 4]                ; screen_x
+    mov bx, [bp + 6]                ; screen_y
+    mov cx, [bp + 8]                ; tile_id
+
+    cmp cl, T_GROUND
+    je .IsGround
+    jmp .ChkBrick
+.IsGround:
+    push word C_LGREEN
+    push word 4
+    push word 16
+    push bx
+    push ax
+    call FillRect
+
+    push word C_BROWN
+    push word 12
+    push word 16
+    push bx
+    add word [esp], 4
+    push ax
+    call FillRect
+
+    push word C_DGRAY
+    push word 2
+    push word 2
+    push bx
+    add word [esp], 7
+    push ax
+    add word [esp], 4
+    call FillRect
+
+    push word C_DGRAY
+    push word 2
+    push word 2
+    push bx
+    add word [esp], 11
+    push ax
+    add word [esp], 11
+    call FillRect
+    jmp .Done
+
+.ChkBrick:
+    cmp cl, T_BRICK
+    je .IsBrick
+    jmp .ChkQBlock
+.IsBrick:
+    push word C_BROWN
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call FillRect
+    push word C_DGRAY
+    push word 1
+    push word 16
+    push bx
+    add word [esp], 7
+    push ax
+    call FillRect
+    push word C_DGRAY
+    push word 1
+    push word 16
+    push bx
+    add word [esp], 15
+    push ax
+    call FillRect
+    push word C_DGRAY
+    push word 7
+    push word 1
+    push bx
+    push ax
+    add word [esp], 8
+    call FillRect
+    push word C_DGRAY
+    push word 7
+    push word 1
+    push bx
+    add word [esp], 8
+    push ax
+    add word [esp], 3
+    call FillRect
+    jmp .Done
+
+.ChkQBlock:
+    cmp cl, T_QBLOCK_COIN
+    je .DrawQ
+    cmp cl, T_QBLOCK_MUSH
+    je .DrawQ
+    jmp .ChkEmpty
+.DrawQ:
+    push word C_YELLOW
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call FillRect
+    push word C_BROWN
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call DrawRectOutline
+    push word C_WHITE
+    push word '?'
+    push bx
+    add word [esp], 4
+    push ax
+    add word [esp], 4
+    call DrawChar
+    jmp .Done
+
+.ChkEmpty:
+    cmp cl, T_EMPTY
+    jne .ChkPipe
+    push word C_LGRAY
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call FillRect
+    push word C_DGRAY
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call DrawRectOutline
+    jmp .Done
+
+.ChkPipe:
+    cmp cl, T_PIPE_TL
+    jae ._tramp_26
+    jmp .ChkStair
+._tramp_26:
+    cmp cl, T_PIPE_BR
+    jbe ._tramp_27
+    jmp .ChkStair
+._tramp_27:
+    push word C_GREEN
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call FillRect
+    push word C_LGREEN
+    push word 16
+    push word 4
+    push bx
+    push ax
+    add word [esp], 2
+    call FillRect
+    cmp cl, T_PIPE_TR
+    jbe ._tramp_28
+    jmp .Done
+._tramp_28:
+    push word C_DGRAY
+    push word 2
+    push word 16
+    push bx
+    add word [esp], 14
+    push ax
+    call FillRect
+    jmp .Done
+
+.ChkStair:
+    cmp cl, T_STAIR
+    jne .ChkCoin
+    push word C_STAIR
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call FillRect
+    push word C_BROWN
+    push word 16
+    push word 16
+    push bx
+    push ax
+    call DrawRectOutline
+    jmp .Done
+
+.ChkCoin:
+    cmp cl, T_COIN
+    jne .ChkFlag
+    push word 0
+    push word 16
+    push word spr_coin
+    push bx
+    push ax
+    call DrawSprite
+    jmp .Done
+
+.ChkFlag:
+    cmp cl, T_FLAG
+    je ._tramp_29
+    jmp .Done
+._tramp_29:
+    push word C_GREEN
+    push word 16
+    push word 2
+    push bx
+    push ax
+    add word [esp], 7
+    call FillRect
+    cmp bx, 32
+    jne .Done
+    push word C_LGREEN
+    push word 4
+    push word 4
+    push bx
+    push ax
+    add word [esp], 6
+    call FillRect
+    push word C_WHITE
+    push word 6
+    push word 7
+    push bx
+    add word [esp], 4
+    push ax
+    call FillRect
+
+.Done:
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
+DrawDecorations:
+    push ax
+    push bx
+    push cx
+    push si
+
+    ; Clouds (half-speed parallax: screen_x = cloud_x - (camera_x >> 1))
+    mov bx, [camera_x]
+    shr bx, 1
+    mov si, cloud_xs
+    mov cx, 5
+.CloudLoop:
+    lodsw
+    sub ax, bx
+    cmp ax, -32
+    jl .NextCloud
+    cmp ax, SCREEN_W
+    jge .NextCloud
+    push word C_WHITE
+    push word 8
+    push word 24
+    push word 36
+    push ax
+    call FillRect
+    push word C_WHITE
+    push word 6
+    push word 14
+    push word 31
+    push ax
+    add word [esp], 5
+    call FillRect
+.NextCloud:
+    dec cx
+    jz ._tramp_30
+    jmp .CloudLoop
+._tramp_30:
+
+    ; Ground Bushes (1:1 world scroll)
+    mov bx, [camera_x]
+    mov si, bush_xs
+    mov cx, 5
+.BushLoop:
+    lodsw
+    sub ax, bx
+    cmp ax, -32
+    jl .NextBush
+    cmp ax, SCREEN_W
+    jge .NextBush
+    push word C_LGREEN
+    push word 8
+    push word 24
+    push word 152
+    push ax
+    call FillRect
+    push word C_LGREEN
+    push word 5
+    push word 12
+    push word 148
+    push ax
+    add word [esp], 6
+    call FillRect
+.NextBush:
+    dec cx
+    jz ._tramp_31
+    jmp .BushLoop
+._tramp_31:
+
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+DrawEndCastle:
+    push ax
+    mov ax, 912
+    sub ax, [camera_x]
+    cmp ax, -48
+    jge ._tramp_32
+    jmp .Done
+._tramp_32:
+    cmp ax, SCREEN_W
+    jl ._tramp_33
+    jmp .Done
+._tramp_33:
+
+    ; Main brick tower (40x48 at y = 112..159)
+    push word C_BROWN
+    push word 48
+    push word 40
+    push word 112
+    push ax
+    call FillRect
+
+    ; Battlements
+    push word C_BROWN
+    push word 8
+    push word 8
+    push word 104
+    push ax
+    call FillRect
+    push word C_BROWN
+    push word 8
+    push word 8
+    push word 104
+    push ax
+    add word [esp], 16
+    call FillRect
+    push word C_BROWN
+    push word 8
+    push word 8
+    push word 104
+    push ax
+    add word [esp], 32
+    call FillRect
+
+    ; Dark archway door
+    push word C_TRANS
+    push word 22
+    push word 12
+    push word 138
+    push ax
+    add word [esp], 14
+    call FillRect
+
+.Done:
+    pop ax
+    ret
+
+DrawHUD:
+    push ax
+    push bx
+
+    ; Black HUD background bar (y = 0..15)
+    push word C_TRANS
+    push word HUD_HEIGHT
+    push word SCREEN_W
+    push word 0
+    push word 0
+    call FillRect
+
+    ; --- SCORE (6 zero-padded digits) ---
+    push word C_WHITE
+    push word str_hud_score
+    push word 0
+    push word 6
+    call DrawString
+
+    push word C_WHITE
+    push word 8
+    push word 6
+    call DrawScore32
+
+    ; --- COINS (x + 2 digits) ---
+    push word C_YELLOW
+    push word str_hud_coins
+    push word 0
+    push word 68
+    call DrawString
+
+    push word C_WHITE
+    push word str_x
+    push word 8
+    push word 72
+    call DrawString
+
+    xor ax, ax
+    mov al, [coins]
+    push word C_WHITE
+    push word 2
+    push ax
+    push word 8
+    push word 80
+    call DrawNumber16
+
+    ; --- WORLD 1-1 ---
+    push word C_WHITE
+    push word str_hud_world
+    push word 0
+    push word 122
+    call DrawString
+
+    push word C_WHITE
+    push word str_hud_wval
+    push word 8
+    push word 130
+    call DrawString
+
+    ; --- TIME (3 digits, blinks red when < 100s) ---
+    push word C_WHITE
+    push word str_hud_time
+    push word 0
+    push word 174
+    call DrawString
+
+    mov bx, C_WHITE
+    cmp word [game_time], 100
+    jae .DrawTimeDigits
+    test byte [hurry_blink], 8
+    jz .DrawTimeDigits
+    mov bx, C_LRED
+.DrawTimeDigits:
+    push bx
+    push word 3
+    push word [game_time]
+    push word 8
+    push word 178
+    call DrawNumber16
+
+    ; --- LIVES (x + 2 digits) ---
+    push word C_LGREEN
+    push word str_hud_lives
+    push word 0
+    push word 220
+    call DrawString
+
+    push word C_WHITE
+    push word str_x
+    push word 8
+    push word 224
+    call DrawString
+
+    xor ax, ax
+    mov al, [lives]
+    push word C_WHITE
+    push word 2
+    push ax
+    push word 8
+    push word 232
+    call DrawNumber16
+
+    ; --- HEALTH (Two heart icons: 1 filled for Small, 2 filled for Super) ---
+    push word C_LRED
+    push word str_hud_hp
+    push word 0
+    push word 268
+    call DrawString
+
+    push word icon_heart_full
+    push word 8
+    push word 280
+    call DrawIcon8x8
+
+    mov ax, icon_heart_empty
+    cmp byte [mario_hp], 2
+    jne .DrawSecondHeart
+    mov ax, icon_heart_full
+.DrawSecondHeart:
+    push ax
+    push word 8
+    push word 292
+    call DrawIcon8x8
+
+    pop bx
+    pop ax
+    ret
