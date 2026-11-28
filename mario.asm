@@ -615,3 +615,97 @@ icon_heart_empty:
     db 0,0,0,8,8,0,0,0
     db 0,0,0,0,0,0,0,0
 
+; ==============================================================================
+; MAIN INITIALIZATION & STATE MACHINE DISPATCH LOOP
+; ==============================================================================
+Main:
+    cld
+    mov ax, cs
+    mov ds, ax
+    mov ss, ax
+
+    ; Shrink .COM memory block to 64KB (1000h paragraphs) and allocate 64KB frame buffer
+    mov bx, 1000h
+    mov ah, 4Ah
+    int 21h
+    mov bx, 1000h
+    mov ah, 48h
+    int 21h
+    jnc .SetBufSeg
+    mov ax, cs
+    add ax, 1000h                   ; Fallback to free segment directly above .COM
+.SetBufSeg:
+    mov [buf_seg], ax
+
+    ; Switch to VGA Mode 13h (320x200, 256 colors)
+    mov ax, 0013h
+    int 10h
+
+    ; Configure custom palette entries (16 = Sky Blue, 17 = Skin Peach, 18 = Stair Tan)
+    call SetupPalette
+
+    ; Save & hook INT 09h (Keyboard) and INT 08h (Timer at 30 Hz)
+    call InstallInterrupts
+
+    ; Initialize title state
+    mov byte [game_state], STATE_TITLE
+    mov byte [menu_choice], 0
+
+; --- Main State Machine Loop (Section 5.12) ---
+StateMachineLoop:
+    xor bx, bx
+    mov bl, [game_state]
+    cmp bl, STATE_EXIT
+    je .ExitNow
+    shl bx, 1
+    call [state_table + bx]
+    jmp StateMachineLoop
+
+.ExitNow:
+    call RestoreInterrupts
+    mov ax, 0003h                   ; Restore 80x25 VGA Text Mode
+    int 10h
+    mov ax, 4C00h                   ; Return cleanly to DOS
+    int 21h
+
+; ==============================================================================
+; MODULE 1 & 2: PALETTE & INTERRUPT SETUP / RESTORATION
+; ==============================================================================
+
+SetupPalette:
+    push ax
+    push dx
+
+    mov dx, 03C8h
+    mov al, C_SKY                   ; Start writing at palette index 16
+    out dx, al
+    inc dx                          ; Port 03C9h (RGB data)
+
+    ; Color 16: NES Sky Blue (R=23, G=37, B=63)
+    mov al, 23
+    out dx, al
+    mov al, 37
+    out dx, al
+    mov al, 63
+    out dx, al
+
+    ; Color 17: Peach Skin (R=63, G=45, B=32)
+    mov al, 63
+    out dx, al
+    mov al, 45
+    out dx, al
+    mov al, 32
+    out dx, al
+
+    ; Color 18: Stair Block Tan (R=54, G=40, B=22)
+    mov al, 54
+    out dx, al
+    mov al, 40
+    out dx, al
+    mov al, 22
+    out dx, al
+
+    pop dx
+    pop ax
+    ret
+
