@@ -709,3 +709,121 @@ SetupPalette:
     pop ax
     ret
 
+InstallInterrupts:
+    push ax
+    push bx
+    push dx
+    push es
+
+    ; Save original INT 09h (Keyboard)
+    mov ax, 3509h
+    int 21h
+    mov [old_int09], bx
+    mov [old_int09 + 2], es
+
+    ; Save original INT 08h (System Timer)
+    mov ax, 3508h
+    int 21h
+    mov [old_int08], bx
+    mov [old_int08 + 2], es
+
+    cli
+    ; Install custom INT 09h
+    mov dx, KeyboardISR
+    mov ax, 2509h
+    int 21h
+
+    ; Install custom INT 08h
+    mov dx, TimerISR
+    mov ax, 2508h
+    int 21h
+
+    ; Set PIT Channel 0 to 30 Hz (divisor 39772 = 9B5Ch)
+    mov al, 36h                     ; Channel 0, lobyte/hibyte, rate generator
+    out 43h, al
+    mov ax, PIT_DIVISOR
+    out 40h, al
+    mov al, ah
+    out 40h, al
+    sti
+
+    pop es
+    pop dx
+    pop bx
+    pop ax
+    ret
+
+RestoreInterrupts:
+    push ax
+    push dx
+    push ds
+
+    cli
+    ; Restore PIT Channel 0 to 18.2 Hz (divisor 0 = 65536)
+    mov al, 36h
+    out 43h, al
+    xor al, al
+    out 40h, al
+    out 40h, al
+
+    ; Restore INT 08h
+    lds dx, [cs:old_int08]
+    mov ax, 2508h
+    int 21h
+
+    ; Restore INT 09h
+    lds dx, [cs:old_int09]
+    mov ax, 2509h
+    int 21h
+    sti
+
+    pop ds
+    pop dx
+    pop ax
+    ret
+
+; ==============================================================================
+; MODULE 7 & 8: HARDWARE INTERRUPT HANDLERS (INT 09h & INT 08h)
+; ==============================================================================
+
+KeyboardISR:
+    push ax
+    push bx
+
+    in al, 60h                      ; Read scan code from keyboard controller
+    cmp al, 0E0h                    ; Extended key prefix?
+    je .SendEOI                     ; Ignore E0h; next interrupt carries key code
+
+    mov bl, al
+    and bx, 007Fh                   ; Mask bit 7 to get 0..127 scan code index
+    test al, 80h                    ; Bit 7 set = key released
+    jnz .KeyReleased
+    mov byte [cs:keys + bx], 1
+    jmp .SendEOI
+
+.KeyReleased:
+    mov byte [cs:keys + bx], 0
+
+.SendEOI:
+    mov al, 20h                     ; Send End-Of-Interrupt to master PIC
+    out 20h, al
+
+    pop bx
+    pop ax
+    iret
+
+TimerISR:
+    inc word [cs:timer_ticks]
+    jmp far [cs:old_int08]          ; Chain to original BIOS handler (sends EOI)
+
+WaitNextTick:
+    push ax
+.WaitLoop:
+    hlt                             ; Power-friendly wait for next hardware IRQ
+    mov ax, [timer_ticks]
+    cmp ax, [last_tick]
+    je .WaitLoop
+    mov [last_tick], ax
+    pop ax
+    ret
+
