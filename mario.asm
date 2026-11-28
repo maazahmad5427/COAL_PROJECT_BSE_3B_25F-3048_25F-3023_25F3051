@@ -1203,3 +1203,192 @@ DrawIcon8x8:
     pop bp
     ret 6
 
+; ==============================================================================
+; MODULE 13: BIOS ROM FONT TEXT & NUMBER RENDERING (STACK PARAMETERS)
+; ==============================================================================
+
+DrawChar:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov ax, [bp + 8]
+    xor ah, ah
+    shl ax, 3                       ; ASCII * 8 bytes per glyph
+    mov si, 0FA6Eh
+    add si, ax                      ; F000h:FA6Eh + offset
+
+    mov bx, [bp + 6]
+    mov di, bx
+    shl di, 8
+    shl bx, 6
+    add di, bx
+    add di, [bp + 4]
+
+    mov cl, [bp + 10]
+    mov es, [cs:buf_seg]
+    mov ax, 0F000h
+    mov ds, ax
+
+    mov dx, 8
+.Row:
+    lodsb
+    mov ah, al
+    xor bx, bx
+.Bit:
+    shl ah, 1
+    jnc .Skip
+    mov [es:di + bx], cl
+.Skip:
+    inc bx
+    cmp bx, 8
+    jl .Bit
+    add di, SCREEN_W
+    dec dx
+    jnz .Row
+
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+DrawString:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push si
+
+    mov bx, [bp + 4]                ; Current X
+    mov cx, [bp + 6]                ; Y
+    mov si, [bp + 8]                ; String pointer
+
+.Loop:
+    lodsb
+    or al, al
+    jz .Done
+    xor ah, ah
+    push word [bp + 10]             ; color
+    push ax                         ; ASCII char
+    push cx                         ; y
+    push bx                         ; x
+    call DrawChar
+    add bx, 8
+    jmp .Loop
+
+.Done:
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+DrawNumber16:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov ax, [bp + 8]                ; Value
+    mov cx, [bp + 10]               ; Digit count
+    mov si, cx
+    mov bx, 10
+
+.DivLoop:
+    xor dx, dx
+    div bx                          ; AX = AX / 10, DX = remainder
+    add dl, '0'
+    push dx                         ; Push ASCII digit onto stack
+    dec cx
+    jnz .DivLoop
+
+    mov bx, [bp + 4]                ; Start X
+    mov cx, si
+.PrintLoop:
+    pop ax                          ; Pop digits in most-significant order
+    push word [bp + 12]             ; color
+    push ax                         ; char
+    push word [bp + 6]              ; y
+    push bx                         ; x
+    call DrawChar
+    add bx, 8
+    dec cx
+    jnz .PrintLoop
+
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+DrawScore32:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov ax, [score_lo]
+    mov dx, [score_hi]
+    mov cx, 6                       ; 6 zero-padded digits
+    mov bx, 10
+
+.Div32Loop:
+    mov si, ax                      ; Save low word
+    mov ax, dx
+    xor dx, dx
+    div bx                          ; AX = high_q, DX = high_rem
+    mov di, ax                      ; Save high_q
+    mov ax, si                      ; Restore low word (DX already holds high_rem)
+    div bx                          ; AX = low_q, DX = final digit remainder (0..9)
+    add dl, '0'
+    push dx                         ; Push ASCII digit
+    mov dx, di                      ; DX:AX = 32-bit quotient for next iteration
+    dec cx
+    jnz .Div32Loop
+
+    mov bx, [bp + 4]                ; X
+    mov cx, 6
+.PrintLoop:
+    pop ax
+    push word [bp + 8]              ; color
+    push ax                         ; char
+    push word [bp + 6]              ; y
+    push bx                         ; x
+    call DrawChar
+    add bx, 8
+    dec cx
+    jnz .PrintLoop
+
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
