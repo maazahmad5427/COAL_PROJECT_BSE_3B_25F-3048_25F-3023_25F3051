@@ -125,3 +125,157 @@ GOOMBA_SPD      EQU 0008h           ;  0.5 px/frame (12.4 fixed point)
 KOOPA_SPD       EQU 000Ch           ;  0.75 px/frame (12.4 fixed point)
 SHELL_SPD       EQU 0030h           ;  3.0 px/frame (12.4 fixed point)
 MUSHROOM_SPD    EQU 0010h           ;  1.0 px/frame (12.4 fixed point)
+
+; ==============================================================================
+; PROGRAM ENTRY POINT
+; ==============================================================================
+Start:
+    jmp Main
+
+; ==============================================================================
+; DATA SECTION (Grouped by Purpose - Module 1)
+; ==============================================================================
+
+; --- System & Interrupt State ---
+buf_seg         dw 0                ; Segment address of 64KB off-screen buffer
+old_int08       dd 0                ; Saved original INT 08h (timer) vector
+old_int09       dd 0                ; Saved original INT 09h (keyboard) vector
+timer_ticks     dw 0                ; Incremented every 30 Hz timer interrupt
+last_tick       dw 0                ; Last processed tick value
+sec_counter     db 0                ; Counts 0..29 ticks for 1-second game clock
+keys            times 128 db 0      ; Key-state table (1 = held, 0 = released)
+prev_p          db 0                ; Edge detection for P key
+prev_up         db 0                ; Edge detection for Up arrow
+prev_down       db 0                ; Edge detection for Down arrow
+prev_enter      db 0                ; Edge detection for Enter key
+prev_esc        db 0                ; Edge detection for Esc key
+
+; --- Game State & Menus ---
+game_state      db STATE_TITLE      ; Current state machine ID
+menu_choice     db 0                ; Title screen selection: 0=START, 1=EXIT
+state_timer     dw 0                ; General timer for Dying / LifeLost / Win
+win_phase       db 0                ; 0 = sliding down flag pole, 1 = walking to castle
+camera_x        dw 0                ; World X of left screen edge (0..640)
+
+; --- Score, Coins, Lives & Clock ---
+score_lo        dw 0                ; Low 16 bits of 32-bit score
+score_hi        dw 0                ; High 16 bits of 32-bit score
+time_bonus      dw 0                ; Calculated time_left * 50 on level win
+coins           db 0                ; Coin counter (0..99)
+lives           db START_LIVES      ; Remaining lives (0..99)
+game_time       dw START_TIME       ; Countdown clock (300..0 seconds)
+hurry_blink     db 0                ; Frame counter for <100s hurry blink
+
+; --- Hero (Mario) Data ---
+mario_x_fp      dw 0200h            ; World X in 12.4 fixed point (32.0 px)
+mario_y_fp      dw 9000h            ; World Y in 8.8 fixed point (144.0 px)
+mario_vx        dw 0                ; Horizontal velocity (12.4 signed)
+mario_vy        dw 0                ; Vertical velocity (8.8 signed)
+mario_hp        db 1                ; 1 = Small Mario, 2 = Super Mario
+mario_form      db 0                ; 0 = Small (16x16), 1 = Super (16x32)
+mario_facing    db 0                ; 0 = Right, 1 = Left
+on_ground       db 1                ; 1 = standing on solid tile, 0 = airborne
+invuln_timer    db 0                ; Invulnerability frames remaining (60..0)
+stomp_chain     db 0                ; Consecutive stomps in single jump (0..11+)
+anim_timer      db 0                ; Frame counter for walking stride animation
+pit_death       db 0                ; 1 = died by pit (skip death hop), 0 = normal
+
+; --- Mushroom Power-Up Entity ---
+mush_active     db 0                ; 1 = mushroom active on map, 0 = none
+mush_x_fp       dw 0                ; World X in 12.4 fixed point
+mush_y_fp       dw 0                ; World Y in 8.8 fixed point
+mush_vx         dw MUSHROOM_SPD     ; Horizontal velocity (12.4 signed)
+mush_vy         dw 0                ; Vertical velocity (8.8 signed)
+
+; --- Popping Coin Animation (when '?' coin block is hit) ---
+pop_active      db 0                ; 1 = coin popping out of block
+pop_timer       db 0                ; Frames left in pop animation
+pop_x           dw 0                ; World X in pixels
+pop_y           dw 0                ; World Y in pixels
+pop_vy          dw 0                ; Vertical pixel velocity
+
+; --- Enemies Table (8 records x 12 bytes = 96 bytes) ---
+; Offsets: +0 type(1B), +1 state(1B), +2 x_fp(2B, 12.4), +4 y_fp(2B, 8.8),
+;          +6 vx(2B, 12.4), +8 vy(2B, 8.8), +10 dir(1B), +11 timer(1B)
+enemies         times (MAX_ENEMIES * ENEMY_REC_SIZE) db 0
+
+; Initial Enemy Definitions for World 1-1 (4 Goombas, 2 Koopas)
+init_enemies:
+    db ETYPE_GOOMBA, ESTATE_WAIT
+    dw 11 * 16 * 16, 9 * 16 * 256, -GOOMBA_SPD, 0
+    db -1, 0
+
+    db ETYPE_GOOMBA, ESTATE_WAIT
+    dw 18 * 16 * 16, 9 * 16 * 256, -GOOMBA_SPD, 0
+    db -1, 0
+
+    db ETYPE_KOOPA,  ESTATE_WAIT
+    dw 27 * 16 * 16, 9 * 16 * 256, -KOOPA_SPD, 0
+    db -1, 0
+
+    db ETYPE_GOOMBA, ESTATE_WAIT
+    dw 31 * 16 * 16, 9 * 16 * 256, -GOOMBA_SPD, 0
+    db -1, 0
+
+    db ETYPE_KOOPA,  ESTATE_WAIT
+    dw 43 * 16 * 16, 9 * 16 * 256, -KOOPA_SPD, 0
+    db -1, 0
+
+    db ETYPE_GOOMBA, ESTATE_WAIT
+    dw 46 * 16 * 16, 9 * 16 * 256, -GOOMBA_SPD, 0
+    db -1, 0
+
+    ; Unused slots 7 & 8
+    times (2 * ENEMY_REC_SIZE) db 0
+
+; --- Stomp Chain Points Table (Section 5.4: stomps 1..10, 11+ = 1-UP) ---
+stomp_table     dw 100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000
+
+; --- State Machine Jump Table (Section 5.12) ---
+state_table:
+    dw DoStateTitle
+    dw DoStatePlaying
+    dw DoStatePaused
+    dw DoStateDying
+    dw DoStateLifeLost
+    dw DoStateWinSeq
+    dw DoStateLvlDone
+    dw DoStateGameOver
+
+; --- HUD & Screen Strings ---
+str_title_banner db "S U P E R   M A R I O", 0
+str_title_sub    db "E N G I N E", 0
+str_start        db "START GAME", 0
+str_exit         db "EXIT", 0
+str_cursor       db ">", 0
+str_controls     db "ARROWS:MOVE  SHIFT:RUN  SPACE:JUMP  P:PAUSE", 0
+
+str_hud_score    db "SCORE", 0
+str_hud_coins    db "COINS", 0
+str_hud_world    db "WORLD", 0
+str_hud_wval     db "1-1", 0
+str_hud_time     db "TIME", 0
+str_hud_lives    db "LIVES", 0
+str_hud_hp       db "HEALTH", 0
+str_x            db "x", 0
+
+str_paused       db "P A U S E D", 0
+str_resume       db "Press P to resume  |  ESC for Title", 0
+str_world11      db "WORLD 1-1", 0
+str_lives_left   db "LIVES LEFT", 0
+
+str_lvl_done     db "LEVEL COMPLETE!", 0
+str_lc_score     db "SCORE", 0
+str_lc_coins     db "COINS", 0
+str_lc_time      db "TIME LEFT", 0
+str_lc_tmult     db "x 50 =", 0
+str_lc_bonus     db "TIME BONUS  +", 0
+str_lc_final     db "FINAL SCORE", 0
+str_press_ent    db "Press ENTER to continue", 0
+
+str_gameover     db "G A M E   O V E R", 0
+str_go_score     db "Final Score:", 0
+str_go_coins     db "Coins:", 0
+str_go_time      db "Time:", 0
+str_go_title     db "Press ENTER for the title", 0
+
