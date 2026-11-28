@@ -2168,3 +2168,537 @@ TriggerMarioDeath:
     mov byte [game_state], STATE_DYING
     ret
 
+; ==============================================================================
+; MODULE 11 & 12: ENEMIES, KOOPA SHELLS, MUSHROOM & POPPING COIN UPDATES
+; ==============================================================================
+
+UpdateMushroom:
+    cmp byte [mush_active], 1
+    je .Active
+    ret
+.Active:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    mov ax, [mush_vx]
+    add [mush_x_fp], ax
+
+    mov ax, [mush_x_fp]
+    sar ax, 4
+    mov bx, [mush_y_fp]
+    mov bl, bh
+    xor bh, bh
+
+    mov dx, [camera_x]
+    sub dx, 32
+    cmp ax, dx
+    jge .CheckWallMush
+    jmp .Deactivate
+.CheckWallMush:
+
+    cmp word [mush_vx], 0
+    jl .CheckLeftWall
+    add ax, 15
+.CheckLeftWall:
+    add bx, 8
+    push bx
+    push ax
+    call GetTile
+    call IsTileSolid
+    jnc .ApplyMushGrav
+    neg word [mush_vx]              ; Turn around at wall
+
+.ApplyMushGrav:
+    mov ax, [mush_vy]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL_SPD
+    jle .StoreMushVY
+    mov ax, MAX_FALL_SPD
+.StoreMushVY:
+    mov [mush_vy], ax
+    add [mush_y_fp], ax
+
+    mov ax, [mush_x_fp]
+    sar ax, 4
+    mov bx, [mush_y_fp]
+    mov bl, bh
+    xor bh, bh
+
+    cmp bx, PLAY_BOTTOM
+    jl .CheckFloorMush
+    jmp .Deactivate
+.CheckFloorMush:
+
+    mov dx, bx
+    add dx, 16
+    add ax, 8
+    push dx
+    push ax
+    call GetTile
+    call IsTileSolid
+    jnc .CheckMarioMush
+
+    shr dx, 4
+    shl dx, 4
+    sub dx, 16
+    mov ax, dx
+    mov ah, al
+    xor al, al
+    mov [mush_y_fp], ax
+    mov word [mush_vy], 0
+
+.CheckMarioMush:
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    mov bx, [mush_x_fp]
+    sar bx, 4
+    sub ax, bx
+    cmp ax, -14
+    jge ._tramp_13
+    jmp .Done
+._tramp_13:
+    cmp ax, 14
+    jle ._tramp_14
+    jmp .Done
+._tramp_14:
+
+    mov ax, [mario_y_fp]
+    mov al, ah
+    xor ah, ah
+    mov cx, 16
+    cmp byte [mario_form], 1
+    jne .GotMH
+    mov cx, 32
+.GotMH:
+    mov bx, [mush_y_fp]
+    mov bl, bh
+    xor bh, bh
+    mov dx, bx
+    add dx, 16
+    cmp ax, dx
+    jge .Done
+    add ax, cx
+    cmp ax, bx
+    jle .Done
+
+    push word 1000
+    call AddScore
+    call GrowToSuperMario
+
+.Deactivate:
+    mov byte [mush_active], 0
+
+.Done:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+UpdatePopCoin:
+    cmp byte [pop_active], 1
+    jne .Done
+    push ax
+    mov ax, [pop_vy]
+    add [pop_y], ax
+    inc word [pop_vy]
+    dec byte [pop_timer]
+    jnz .PopExit
+    mov byte [pop_active], 0
+.PopExit:
+    pop ax
+.Done:
+    ret
+
+UpdateEnemies:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov si, enemies
+    mov cx, MAX_ENEMIES
+
+.EnemyLoop:
+    cmp byte [si], ETYPE_NONE
+    jne .HasEnemy
+    jmp .NextEnemy
+
+.HasEnemy:
+    mov ax, [si + 2]
+    sar ax, 4
+    mov bx, [si + 4]
+    mov bl, bh
+    xor bh, bh
+
+    cmp bx, PLAY_BOTTOM
+    jl .CheckLeftDespawn
+    mov byte [si], ETYPE_NONE
+    jmp .NextEnemy
+
+.CheckLeftDespawn:
+    mov dx, [camera_x]
+    sub dx, 32
+    cmp ax, dx
+    jge .CheckWaitState
+    mov byte [si], ETYPE_NONE
+    jmp .NextEnemy
+
+.CheckWaitState:
+    cmp byte [si + 1], ESTATE_WAIT
+    jne .CheckFlatState
+    mov dx, [camera_x]
+    add dx, SCREEN_W + 16
+    cmp ax, dx
+    jle .ActivateEnemy
+    jmp .NextEnemy
+.ActivateEnemy:
+    mov byte [si + 1], ESTATE_WALK
+
+.CheckFlatState:
+    cmp byte [si + 1], ESTATE_FLAT
+    jne .UpdateTimers
+    dec byte [si + 11]
+    jnz .GotoNext
+    mov byte [si], ETYPE_NONE
+.GotoNext:
+    jmp .NextEnemy
+
+.UpdateTimers:
+    cmp byte [si + 11], 0
+    je .MoveHorizontal
+    dec byte [si + 11]
+
+.MoveHorizontal:
+    cmp byte [si + 1], ESTATE_SHELL
+    jne .DoEnemyMoveX
+    jmp .ApplyEnemyGravity
+.DoEnemyMoveX:
+
+    mov ax, [si + 6]                ; vx
+    add [si + 2], ax
+
+    mov ax, [si + 2]
+    sar ax, 4                       ; Whole X
+    mov bx, [si + 4]
+    mov bl, bh
+    xor bh, bh                      ; Whole Y
+
+    mov dx, ax
+    cmp byte [si + 10], 1
+    jne .WallProbeLeft
+    add dx, 15
+.WallProbeLeft:
+    mov di, bx
+    add di, 8
+    push di
+    push dx
+    call GetTile
+    call IsTileSolid
+    jnc .NoWallHit
+    jmp .ReverseEnemy
+.NoWallHit:
+
+    cmp byte [si], ETYPE_KOOPA
+    je .CheckKoopaWalk
+    jmp .ApplyEnemyGravity
+.CheckKoopaWalk:
+    cmp byte [si + 1], ESTATE_WALK
+    je .CheckKoopaEdge
+    jmp .ApplyEnemyGravity
+.CheckKoopaEdge:
+
+    mov dx, ax
+    cmp byte [si + 10], 1
+    jne .EdgeProbeLeft
+    add dx, 15
+.EdgeProbeLeft:
+    mov di, bx
+    add di, 18                      ; 2 pixels below feet
+    push di
+    push dx
+    call GetTile
+    call IsTileSolid
+    jc .ApplyEnemyGravity
+
+.ReverseEnemy:
+    neg word [si + 6]
+    neg byte [si + 10]
+
+.ApplyEnemyGravity:
+    mov ax, [si + 8]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL_SPD
+    jle .StoreEnemyVY
+    mov ax, MAX_FALL_SPD
+.StoreEnemyVY:
+    mov [si + 8], ax
+    add [si + 4], ax
+
+    mov ax, [si + 2]
+    sar ax, 4
+    mov bx, [si + 4]
+    mov bl, bh
+    xor bh, bh
+
+    mov dx, bx
+    add dx, 16
+    add ax, 8
+    push dx
+    push ax
+    call GetTile
+    call IsTileSolid
+    jnc .CheckShellKills
+
+    shr dx, 4
+    shl dx, 4
+    sub dx, 16
+    mov ax, dx
+    mov ah, al
+    xor al, al
+    mov [si + 4], ax
+    mov word [si + 8], 0
+
+.CheckShellKills:
+    cmp byte [si + 1], ESTATE_SLIDE
+    jne .CheckMarioCollision
+    call CheckSlidingShellHits
+
+.CheckMarioCollision:
+    cmp byte [game_state], STATE_PLAYING
+    je .DoMarioBox
+    jmp .NextEnemy
+
+.DoMarioBox:
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    mov bx, [si + 2]
+    sar bx, 4
+    sub ax, bx
+    cmp ax, -13
+    jge .CheckRightOverlap
+    jmp .NextEnemy
+.CheckRightOverlap:
+    cmp ax, 13
+    jle .CheckVertOverlap
+    jmp .NextEnemy
+.CheckVertOverlap:
+
+    mov ax, [mario_y_fp]
+    mov al, ah
+    xor ah, ah
+    mov dx, 16
+    cmp byte [mario_form], 1
+    jne .GotMarioH
+    mov dx, 32
+.GotMarioH:
+    mov bx, [si + 4]
+    mov bl, bh
+    xor bh, bh
+
+    mov di, bx
+    add di, 16
+    cmp ax, di
+    jl .CheckFeetOverlap
+    jmp .NextEnemy
+.CheckFeetOverlap:
+
+    mov di, ax
+    add di, dx                      ; DI = mario_y_feet
+    cmp di, bx
+    jg .HandleTouchEnemy
+    jmp .NextEnemy
+.HandleTouchEnemy:
+
+    cmp byte [si + 1], ESTATE_SHELL
+    jne .TestStompOrHurt
+    call KickKoopaShell
+    jmp .NextEnemy
+
+.TestStompOrHurt:
+    cmp word [mario_vy], 0
+    jg .CheckStompHeight
+    jmp .SideHitEnemy
+.CheckStompHeight:
+    mov di, ax
+    add di, dx                      ; mario_y_feet
+    mov ax, bx
+    add ax, 11
+    cmp di, ax
+    jle .DoStompEnemy
+    jmp .SideHitEnemy
+.DoStompEnemy:
+
+    ; --- STOMP SUCCEEDED ---
+    call AwardStompChainPoints
+
+    mov word [mario_vy], STOMP_BOUNCE
+    cmp byte [keys + KEY_SPACE], 1
+    jne .CheckStompType
+    mov word [mario_vy], STOMP_HIGH
+
+.CheckStompType:
+    cmp byte [si], ETYPE_GOOMBA
+    jne .StompKoopaOrSlide
+    mov byte [si + 1], ESTATE_FLAT
+    mov word [si + 6], 0
+    mov byte [si + 11], FLAT_TICKS
+    jmp .NextEnemy
+
+.StompKoopaOrSlide:
+    mov byte [si + 1], ESTATE_SHELL
+    mov word [si + 6], 0
+    mov byte [si + 11], SHELL_GRACE
+    jmp .NextEnemy
+
+.SideHitEnemy:
+    cmp byte [si + 1], ESTATE_SLIDE
+    jne .ApplyHurt
+    cmp byte [si + 11], 0
+    ja .NextEnemy
+.ApplyHurt:
+    call HurtMario
+
+.NextEnemy:
+    add si, ENEMY_REC_SIZE
+    dec cx
+    jz .Done
+    jmp .EnemyLoop
+
+.Done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+KickKoopaShell:
+    push ax
+    push bx
+
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    mov bx, [si + 2]
+    sar bx, 4
+
+    cmp ax, bx
+    jle .KickRight
+    mov word [si + 6], -SHELL_SPD
+    mov byte [si + 10], -1
+    jmp .FinishKick
+.KickRight:
+    mov word [si + 6], SHELL_SPD
+    mov byte [si + 10], 1
+
+.FinishKick:
+    mov byte [si + 1], ESTATE_SLIDE
+    mov byte [si + 11], SHELL_GRACE
+    push word 400
+    call AddScore
+
+    pop bx
+    pop ax
+    ret
+
+CheckSlidingShellHits:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+
+    mov di, enemies
+    mov cx, MAX_ENEMIES
+.Loop:
+    cmp di, si
+    jne ._tramp_15
+    jmp .Next
+._tramp_15:
+    cmp byte [di], ETYPE_NONE
+    jne ._tramp_16
+    jmp .Next
+._tramp_16:
+    cmp byte [di + 1], ESTATE_WAIT
+    jne ._tramp_17
+    jmp .Next
+._tramp_17:
+    cmp byte [di + 1], ESTATE_FLAT
+    jne ._tramp_18
+    jmp .Next
+._tramp_18:
+
+    mov ax, [si + 2]
+    sar ax, 4
+    mov bx, [di + 2]
+    sar bx, 4
+    sub ax, bx
+    cmp ax, -14
+    jge ._tramp_19
+    jmp .Next
+._tramp_19:
+    cmp ax, 14
+    jle ._tramp_20
+    jmp .Next
+._tramp_20:
+
+    mov ax, [si + 4]
+    mov al, ah
+    xor ah, ah
+    mov bx, [di + 4]
+    mov bl, bh
+    xor bh, bh
+    sub ax, bx
+    cmp ax, -14
+    jl .Next
+    cmp ax, 14
+    jg .Next
+
+    mov byte [di], ETYPE_NONE
+    push word 500
+    call AddScore
+
+.Next:
+    add di, ENEMY_REC_SIZE
+    dec cx
+    jz ._tramp_21
+    jmp .Loop
+._tramp_21:
+
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+AwardStompChainPoints:
+    push ax
+    push bx
+
+    xor bx, bx
+    mov bl, [stomp_chain]
+    cmp bl, 10
+    jae .ExtraLife
+
+    shl bx, 1
+    mov ax, [stomp_table + bx]
+    push ax
+    call AddScore
+    inc byte [stomp_chain]
+    jmp .Done
+
+.ExtraLife:
+    cmp byte [lives], MAX_LIVES
+    jae .Done
+    inc byte [lives]
+
+.Done:
+    pop bx
+    pop ax
+    ret
