@@ -3789,3 +3789,330 @@ DoStatePaused:
 
     call FlipBuffer
     ret
+
+DoStateDying:
+    call WaitNextTick
+
+    mov ax, [mario_vy]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL_SPD
+    jle .StoreVY
+    mov ax, MAX_FALL_SPD
+.StoreVY:
+    mov [mario_vy], ax
+    add [mario_y_fp], ax
+
+    mov byte [on_ground], 0
+    call RenderGameplayFrame
+    call FlipBuffer
+
+    dec word [state_timer]
+    jnz .Done
+
+    dec byte [lives]
+    jz .OutOfLives
+    mov word [state_timer], LIFE_LOST_TICKS
+    mov byte [game_state], STATE_LIFE_LOST
+    ret
+
+.OutOfLives:
+    mov byte [game_state], STATE_GAME_OVER
+.Done:
+    ret
+
+DoStateLifeLost:
+    call WaitNextTick
+
+    push word C_TRANS
+    call ClearBuffer
+
+    push word C_WHITE
+    push word str_world11
+    push word 56
+    push word 124
+    call DrawString
+
+    push word 0
+    push word 16
+    push word spr_mario_stand
+    push word 88
+    push word 116
+    call DrawSprite
+
+    push word C_WHITE
+    push word str_x
+    push word 92
+    push word 146
+    call DrawString
+
+    xor ax, ax
+    mov al, [lives]
+    push word C_WHITE
+    push word 2
+    push ax
+    push word 92
+    push word 164
+    call DrawNumber16
+
+    push word C_YELLOW
+    push word str_lives_left
+    push word 132
+    push word 120
+    call DrawString
+
+    call FlipBuffer
+
+    dec word [state_timer]
+    jnz .Done
+    call ResetLevel
+    mov byte [game_state], STATE_PLAYING
+.Done:
+    ret
+
+DoStateWinSeq:
+    call WaitNextTick
+
+    cmp byte [win_phase], 0
+    je ._tramp_34
+    jmp .WalkToCastle
+._tramp_34:
+
+    mov bx, [mario_y_fp]
+    mov bl, bh
+    xor bh, bh
+    mov cx, 144
+    cmp byte [mario_form], 1
+    jne .CheckBaseY
+    mov cx, 128
+.CheckBaseY:
+    cmp bx, cx
+    jge .StartCastleWalk
+    add word [mario_y_fp], 0200h    ; Slide down at 2 px/frame
+    jmp .RenderWinFrame
+
+.StartCastleWalk:
+    mov byte [win_phase], 1
+    mov byte [on_ground], 1
+    mov byte [mario_facing], 0
+    mov word [mario_vx], 0010h
+
+.WalkToCastle:
+    inc byte [anim_timer]
+    add word [mario_x_fp], 0010h    ; Walk right toward castle door (world x = 924)
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    cmp ax, 924
+    jl .RenderWinFrame
+
+    mov ax, [game_time]
+    mov bx, 50
+    mul bx                          ; AX = time_left * 50 (max 300 * 50 = 15000)
+    mov [time_bonus], ax
+    push ax
+    call AddScore
+
+    mov byte [game_state], STATE_LVL_DONE
+    ret
+
+.RenderWinFrame:
+    call UpdateCamera
+    call RenderGameplayFrame
+    call FlipBuffer
+    ret
+
+DoStateLvlDone:
+    call WaitNextTick
+
+    mov al, [keys + KEY_ENTER]
+    cmp al, [prev_enter]
+    mov [prev_enter], al
+    je .RenderLvlDone
+    cmp al, 1
+    jne .RenderLvlDone
+    mov byte [game_state], STATE_TITLE
+    ret
+
+.RenderLvlDone:
+    push word C_TRANS
+    call ClearBuffer
+
+    push word C_YELLOW
+    push word 168
+    push word 288
+    push word 16
+    push word 16
+    call DrawRectOutline
+
+    push word C_YELLOW
+    push word str_lvl_done
+    push word 32
+    push word 100
+    call DrawString
+
+    push word C_WHITE
+    push word str_lc_score
+    push word 60
+    push word 56
+    call DrawString
+
+    push word C_WHITE
+    push word 60
+    push word 168
+    call DrawScore32
+
+    push word C_WHITE
+    push word str_lc_coins
+    push word 78
+    push word 56
+    call DrawString
+
+    push word C_WHITE
+    push word str_x
+    push word 78
+    push word 168
+    call DrawString
+
+    xor ax, ax
+    mov al, [coins]
+    push word C_WHITE
+    push word 2
+    push ax
+    push word 78
+    push word 184
+    call DrawNumber16
+
+    push word C_WHITE
+    push word str_lc_time
+    push word 96
+    push word 56
+    call DrawString
+
+    push word C_WHITE
+    push word 3
+    push word [game_time]
+    push word 96
+    push word 168
+    call DrawNumber16
+
+    push word C_WHITE
+    push word str_lc_tmult
+    push word 96
+    push word 200
+    call DrawString
+
+    push word C_WHITE
+    push word 5
+    push word [time_bonus]
+    push word 96
+    push word 252
+    call DrawNumber16
+
+    push word C_WHITE
+    push word str_lc_bonus
+    push word 114
+    push word 56
+    call DrawString
+
+    push word C_WHITE
+    push word 5
+    push word [time_bonus]
+    push word 114
+    push word 176
+    call DrawNumber16
+
+    push word C_YELLOW
+    push word str_lc_final
+    push word 134
+    push word 56
+    call DrawString
+
+    push word C_YELLOW
+    push word 134
+    push word 168
+    call DrawScore32
+
+    push word C_LGREEN
+    push word str_press_ent
+    push word 164
+    push word 68
+    call DrawString
+
+    call FlipBuffer
+    ret
+
+DoStateGameOver:
+    call WaitNextTick
+
+    mov al, [keys + KEY_ENTER]
+    cmp al, [prev_enter]
+    mov [prev_enter], al
+    je .RenderGameOver
+    cmp al, 1
+    jne .RenderGameOver
+    mov byte [game_state], STATE_TITLE
+    ret
+
+.RenderGameOver:
+    push word C_TRANS
+    call ClearBuffer
+
+    push word C_RED
+    push word 152
+    push word 264
+    push word 24
+    push word 28
+    call DrawRectOutline
+
+    push word C_RED
+    push word str_gameover
+    push word 52
+    push word 92
+    call DrawString
+
+    push word C_WHITE
+    push word str_go_score
+    push word 88
+    push word 84
+    call DrawString
+
+    push word C_WHITE
+    push word 88
+    push word 188
+    call DrawScore32
+
+    push word C_YELLOW
+    push word str_go_coins
+    push word 110
+    push word 84
+    call DrawString
+
+    xor ax, ax
+    mov al, [coins]
+    push word C_YELLOW
+    push word 2
+    push ax
+    push word 110
+    push word 140
+    call DrawNumber16
+
+    push word C_YELLOW
+    push word str_go_time
+    push word 110
+    push word 180
+    call DrawString
+
+    push word C_YELLOW
+    push word 3
+    push word [game_time]
+    push word 110
+    push word 228
+    call DrawNumber16
+
+    push word C_LGREEN
+    push word str_go_title
+    push word 148
+    push word 60
+    call DrawString
+
+    call FlipBuffer
+    ret
