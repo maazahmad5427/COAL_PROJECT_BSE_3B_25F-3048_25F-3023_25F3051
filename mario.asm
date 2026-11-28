@@ -1391,4 +1391,204 @@ DrawScore32:
     pop ax
     pop bp
     ret 6
+; ==============================================================================
+; MODULE 3 & 6: LEVEL MAP LOOKUP, RESET & CAMERA SCROLLING
+; ==============================================================================
+
+ResetMap:
+    push cx
+    push si
+    push di
+    push es
+
+    push ds
+    pop es
+    mov si, orig_map
+    mov di, work_map
+    mov cx, LEVEL_SIZE
+    rep movsb
+
+    pop es
+    pop di
+    pop si
+    pop cx
+    ret
+
+GetTile:
+    push bp
+    mov bp, sp
+    push bx
+    push dx
+
+    mov ax, [bp + 4]                ; world_x
+    mov bx, [bp + 6]                ; world_y
+
+    cmp bx, 0
+    jl .RetSky
+    cmp bx, PLAY_BOTTOM
+    jge .RetSky
+    cmp ax, 0
+    jl .RetSolid
+    cmp ax, LEVEL_WIDTH_PX
+    jge .RetSolid
+
+    shr ax, 4                       ; col = world_x / 16
+    shr bx, 4                       ; row = world_y / 16
+
+    ; Offset = row * 60 + col = (row << 6) - (row << 2) + col
+    mov dx, bx
+    shl bx, 6                       ; row * 64
+    shl dx, 2                       ; row * 4
+    sub bx, dx                      ; row * 60
+    add bx, ax                      ; row * 60 + col
+    mov al, [work_map + bx]
+    jmp .Done
+
+.RetSky:
+    xor al, al
+    jmp .Done
+.RetSolid:
+    mov al, T_GROUND
+.Done:
+    pop dx
+    pop bx
+    pop bp
+    ret 4
+
+SetTile:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push dx
+
+    mov ax, [bp + 4]
+    mov bx, [bp + 6]
+    cmp ax, 0
+    jge ._tramp_7
+    jmp .Done
+._tramp_7:
+    cmp ax, LEVEL_WIDTH_PX
+    jge .Done
+    cmp bx, 0
+    jl .Done
+    cmp bx, PLAY_BOTTOM
+    jge .Done
+
+    shr ax, 4
+    shr bx, 4
+    mov dx, bx
+    shl bx, 6
+    shl dx, 2
+    sub bx, dx
+    add bx, ax
+    mov al, [bp + 8]
+    mov [work_map + bx], al
+
+.Done:
+    pop dx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
+IsTileSolid:
+    cmp al, T_GROUND
+    jb .NotSolid
+    cmp al, T_STAIR
+    ja .NotSolid
+    stc
+    ret
+.NotSolid:
+    clc
+    ret
+
+UpdateCamera:
+    push ax
+    push bx
+
+    mov ax, [mario_x_fp]
+    sar ax, 4                       ; AX = whole-pixel mario_world_x
+
+    ; Left edge wall: if mario_world_x < camera_x, clamp to camera_x and vx = 0
+    cmp ax, [camera_x]
+    jge .CheckRightEdge
+    mov ax, [camera_x]
+    shl ax, 4
+    mov [mario_x_fp], ax
+    mov word [mario_vx], 0
+    jmp .Done
+
+.CheckRightEdge:
+    ; Right level boundary: max whole X is LEVEL_WIDTH_PX - 16 = 944
+    cmp ax, LEVEL_WIDTH_PX - 16
+    jle .CheckScroll
+    mov ax, LEVEL_WIDTH_PX - 16
+    shl ax, 4
+    mov [mario_x_fp], ax
+    mov word [mario_vx], 0
+
+.CheckScroll:
+    mov ax, [mario_x_fp]
+    sar ax, 4                       ; AX = mario_world_x
+    mov bx, ax
+    sub bx, [camera_x]              ; BX = screen_x = mario_world_x - camera_x
+    cmp bx, CAM_FOLLOW_X
+    jle .Done
+
+    ; new_camera = mario_world_x - 160
+    sub ax, CAM_FOLLOW_X
+    cmp ax, MAX_CAMERA_X
+    jle .CheckMonotonic
+    mov ax, MAX_CAMERA_X
+
+.CheckMonotonic:
+    ; Never decrease camera_x
+    cmp ax, [camera_x]
+    jle .Done
+    mov [camera_x], ax
+
+.Done:
+    pop bx
+    pop ax
+    ret
+
+; ==============================================================================
+; MODULE 13: SCORING & EXTRA LIFE LOGIC (Section 5.4)
+; ==============================================================================
+
+AddScore:
+    push bp
+    mov bp, sp
+    push ax
+
+    mov ax, [bp + 4]
+    add [score_lo], ax
+    adc word [score_hi], 0
+
+    ; Clamp to 999,999 (000Fh:423Fh)
+    cmp word [score_hi], 000Fh
+    jb .Done
+    ja .Clamp
+    cmp word [score_lo], 423Fh
+    jbe .Done
+.Clamp:
+    mov word [score_hi], 000Fh
+    mov word [score_lo], 423Fh
+
+.Done:
+    pop ax
+    pop bp
+    ret 2
+
+AwardCoin:
+    inc byte [coins]
+    cmp byte [coins], 100
+    jb .Done
+    mov byte [coins], 0
+    cmp byte [lives], MAX_LIVES
+    jae .Done
+    inc byte [lives]
+.Done:
+    ret
 
