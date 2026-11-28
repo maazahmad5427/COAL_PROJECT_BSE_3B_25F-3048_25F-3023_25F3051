@@ -2702,3 +2702,274 @@ AwardStompChainPoints:
     pop bx
     pop ax
     ret
+
+; ==============================================================================
+; RENDERING ENGINE: WORLD, TILES, DECORATIONS, ENTITIES & HUD
+; ==============================================================================
+
+RenderGameplayFrame:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    ; 1. Fill buffer with Sky Blue
+    push word C_SKY
+    call ClearBuffer
+
+    ; 2. Draw decorative clouds (half-speed parallax) & bushes
+    call DrawDecorations
+
+    ; 3. Draw End-of-Level Castle at column 57 (world x = 912)
+    call DrawEndCastle
+
+    ; 4. Draw Popping Coin behind block top if active
+    cmp byte [pop_active], 1
+    jne .DrawVisibleTiles
+    mov ax, [pop_x]
+    sub ax, [camera_x]
+    cmp ax, -16
+    jl .DrawVisibleTiles
+    cmp ax, SCREEN_W
+    jge .DrawVisibleTiles
+    push word 0                     ; flip_x = 0
+    push word 16                    ; height = 16
+    push word spr_coin
+    push word [pop_y]
+    push ax
+    call DrawSprite
+
+    ; 5. Draw 21 Visible Tile Columns (start_col = camera_x >> 4)
+.DrawVisibleTiles:
+    mov ax, [camera_x]
+    mov si, ax
+    shr si, 4                       ; SI = first visible column
+    and ax, 15
+    neg ax
+    mov di, ax                      ; DI = screen_x (-15..0)
+
+    mov cx, 21                      ; 20 visible + 1 partial column
+.ColLoop:
+    cmp si, LEVEL_COLS
+    jl .ColActive
+    jmp .DrawEntities
+.ColActive:
+
+    mov bx, 1                       ; Start at row 1 (row 0 is HUD)
+.RowLoop:
+    mov ax, bx
+    mov dx, bx
+    shl ax, 6
+    shl dx, 2
+    sub ax, dx                      ; row * 60
+    add ax, si
+    push bx
+    mov bx, ax
+    mov al, [work_map + bx]
+    pop bx
+
+    cmp al, T_SKY
+    je .NextRow
+
+    mov dx, bx
+    shl dx, 4                       ; screen_y = row * 16
+    xor ah, ah
+    push ax                         ; tile_id
+    push dx                         ; screen_y
+    push di                         ; screen_x
+    call DrawTileAt
+
+.NextRow:
+    inc bx
+    cmp bx, LEVEL_ROWS
+    jge ._tramp_22
+    jmp .RowLoop
+._tramp_22:
+
+    add di, 16
+    inc si
+    dec cx
+    jz .DrawEntities
+    jmp .ColLoop
+
+    ; 6. Draw Active Mushroom Power-Up
+.DrawEntities:
+    cmp byte [mush_active], 1
+    je ._tramp_23
+    jmp .DrawEnemies
+._tramp_23:
+    mov ax, [mush_x_fp]
+    sar ax, 4
+    sub ax, [camera_x]
+    cmp ax, -16
+    jl .DrawEnemies
+    cmp ax, SCREEN_W
+    jge .DrawEnemies
+    mov bx, [mush_y_fp]
+    mov bl, bh
+    xor bh, bh
+    push word 0
+    push word 16
+    push word spr_mushroom
+    push bx
+    push ax
+    call DrawSprite
+
+    ; 7. Draw Active Enemies (Goombas, Koopas, Shells)
+.DrawEnemies:
+    mov si, enemies
+    mov cx, MAX_ENEMIES
+.EnemyDrawLoop:
+    cmp byte [si], ETYPE_NONE
+    jne .DrawOneEnemy
+    jmp .NextEnemyDraw
+.DrawOneEnemy:
+
+    mov ax, [si + 2]
+    sar ax, 4
+    sub ax, [camera_x]              ; screen_x
+    cmp ax, -16
+    jge ._tramp_24
+    jmp .NextEnemyDraw
+._tramp_24:
+    cmp ax, SCREEN_W
+    jl ._tramp_25
+    jmp .NextEnemyDraw
+._tramp_25:
+
+    mov bx, [si + 4]
+    mov bl, bh
+    xor bh, bh                      ; screen_y
+
+    mov dx, spr_goomba_walk
+    cmp byte [si], ETYPE_GOOMBA
+    jne .SelectKoopaSprite
+    cmp byte [si + 1], ESTATE_FLAT
+    jne .BlitEnemy
+    mov dx, spr_goomba_flat
+    jmp .BlitEnemy
+
+.SelectKoopaSprite:
+    mov dx, spr_koopa_walk
+    cmp byte [si + 1], ESTATE_WALK
+    je .BlitEnemy
+    mov dx, spr_koopa_shell
+
+.BlitEnemy:
+    xor di, di
+    cmp byte [si + 10], 1           ; Mirror Koopa when walking right
+    jne .DoBlitEnemy
+    mov di, 1
+.DoBlitEnemy:
+    push di                         ; flip_x
+    push word 16                    ; height
+    push dx                         ; sprite_ptr
+    push bx                         ; screen_y
+    push ax                         ; screen_x
+    call DrawSprite
+
+.NextEnemyDraw:
+    add si, ENEMY_REC_SIZE
+    dec cx
+    jz .AfterEnemies
+    jmp .EnemyDrawLoop
+
+    ; 8. Draw Mario (blink on alternate frames if invuln_timer > 0)
+.AfterEnemies:
+    cmp byte [invuln_timer], 0
+    je .DrawMarioNow
+    test byte [invuln_timer], 2
+    jnz .DrawBottomAndHUD
+
+.DrawMarioNow:
+    call DrawMarioSprite
+
+    ; 9. Black bottom border (y = 192..199) and Top 16px HUD Strip
+.DrawBottomAndHUD:
+    push word C_TRANS
+    push word 8
+    push word SCREEN_W
+    push word PLAY_BOTTOM
+    push word 0
+    call FillRect
+
+    call DrawHUD
+
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+DrawMarioSprite:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    sub ax, [camera_x]              ; screen_x
+    mov bx, [mario_y_fp]
+    mov bl, bh
+    xor bh, bh                      ; screen_y
+
+    xor cx, cx
+    mov cl, [mario_facing]          ; flip_x
+
+    cmp byte [mario_form], 1
+    je .SuperSprites
+
+    ; Small Mario (16x16)
+    mov dx, 16
+    cmp byte [on_ground], 0
+    je .SmallJump
+    cmp word [mario_vx], 0
+    je .SmallStand
+    test byte [anim_timer], 4
+    jz .SmallStand
+    mov si, spr_mario_run
+    jmp .BlitMario
+.SmallStand:
+    mov si, spr_mario_stand
+    jmp .BlitMario
+.SmallJump:
+    mov si, spr_mario_jump
+    jmp .BlitMario
+
+    ; Super Mario (16x32)
+.SuperSprites:
+    mov dx, 32
+    cmp byte [on_ground], 0
+    je .SuperJump
+    cmp word [mario_vx], 0
+    je .SuperStand
+    test byte [anim_timer], 4
+    jz .SuperStand
+    mov si, spr_super_run
+    jmp .BlitMario
+.SuperStand:
+    mov si, spr_super_stand
+    jmp .BlitMario
+.SuperJump:
+    mov si, spr_super_jump
+
+.BlitMario:
+    push cx                         ; flip_x
+    push dx                         ; height
+    push si                         ; sprite_ptr
+    push bx                         ; screen_y
+    push ax                         ; screen_x
+    call DrawSprite
+
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
