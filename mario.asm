@@ -1592,3 +1592,579 @@ AwardCoin:
 .Done:
     ret
 
+; ==============================================================================
+; MODULE 9, 10 & 12: PLAYER PHYSICS, COLLISION & BLOCK TRIGGERS
+; ==============================================================================
+
+UpdateMario:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    ; --- 1. Determine Horizontal Max Speed (Walk vs Left Shift Run) ---
+    mov cx, MAX_WALK_SPD
+    cmp byte [keys + KEY_LSHIFT], 1
+    jne .CheckHorizInput
+    mov cx, MAX_RUN_SPD
+
+.CheckHorizInput:
+    mov al, [keys + KEY_LEFT]
+    mov ah, [keys + KEY_RIGHT]
+    cmp al, ah
+    jne .HasHorizKey
+    jmp .ApplyFriction              ; Neither or both pressed -> decelerate
+.HasHorizKey:
+
+    cmp ah, 1
+    jne .DoAccelLeft
+    jmp .AccelRight
+.DoAccelLeft:
+
+    ; --- Accelerate Left ---
+    mov byte [mario_facing], 1
+    mov ax, [mario_vx]
+    cmp ax, 0
+    jle .AccelLeftNormal
+    sub ax, WALK_ACCEL * 2          ; Faster braking when reversing direction
+    jmp .ClampLeft
+.AccelLeftNormal:
+    sub ax, WALK_ACCEL
+.ClampLeft:
+    neg cx
+    cmp ax, cx
+    jl ._tramp_8
+    jmp .StoreVX
+._tramp_8:
+    mov ax, cx
+    jmp .StoreVX
+
+    ; --- Accelerate Right ---
+.AccelRight:
+    mov byte [mario_facing], 0
+    mov ax, [mario_vx]
+    cmp ax, 0
+    jge .AccelRightNormal
+    add ax, WALK_ACCEL * 2          ; Faster braking when reversing direction
+    jmp .ClampRight
+.AccelRightNormal:
+    add ax, WALK_ACCEL
+.ClampRight:
+    cmp ax, cx
+    jle .StoreVX
+    mov ax, cx
+    jmp .StoreVX
+
+    ; --- Apply Ground/Air Friction when no direction key held ---
+.ApplyFriction:
+    mov ax, [mario_vx]
+    cmp ax, 0
+    je .StoreVX
+    jg .FrictionPos
+    add ax, FRICTION
+    cmp ax, 0
+    jl .StoreVX
+    xor ax, ax
+    jmp .StoreVX
+.FrictionPos:
+    sub ax, FRICTION
+    cmp ax, 0
+    jg .StoreVX
+    xor ax, ax
+
+.StoreVX:
+    mov [mario_vx], ax
+
+    ; --- 2. Jump Start & Variable Jump Height Cut-Off (Section 5.2) ---
+    cmp byte [keys + KEY_SPACE], 1
+    jne .CheckJumpCutoff
+    cmp byte [on_ground], 1
+    jne .ApplyGravity
+    mov word [mario_vy], JUMP_VEL
+    mov byte [on_ground], 0
+    jmp .ApplyGravity
+
+.CheckJumpCutoff:
+    cmp byte [on_ground], 0
+    jne .ApplyGravity
+    mov ax, [mario_vy]
+    cmp ax, JUMP_CUTOFF
+    jge .ApplyGravity
+    mov word [mario_vy], JUMP_CUTOFF
+
+.ApplyGravity:
+    mov ax, [mario_vy]
+    add ax, GRAVITY
+    cmp ax, MAX_FALL_SPD
+    jle .StoreVY
+    mov ax, MAX_FALL_SPD
+.StoreVY:
+    mov [mario_vy], ax
+
+    ; --- 3. Move Horizontally (X Axis) & Resolve Wall Collisions ---
+    mov ax, [mario_vx]
+    add [mario_x_fp], ax
+
+    mov ax, [mario_x_fp]
+    sar ax, 4                       ; AX = whole-pixel left X
+    mov bx, [mario_y_fp]
+    mov bl, bh
+    xor bh, bh                      ; BX = whole-pixel top Y
+
+    ; Hitbox X is [AX + 2 .. AX + 13], height is 16 (Small) or 32 (Super)
+    mov cx, 16
+    cmp byte [mario_form], 1
+    jne .GotHeightX
+    mov cx, 32
+.GotHeightX:
+    cmp word [mario_vx], 0
+    jne .HasHorizMove
+    jmp .MoveVertical
+.HasHorizMove:
+    jl .DoCheckLeftWall
+    jmp .CheckRightWall
+.DoCheckLeftWall:
+
+    ; Moving Left: test left hitbox edge (AX + 2) at top, middle, and bottom
+    mov si, ax
+    add si, 2
+    push bx
+    push si
+    call GetTile
+    call IsTileSolid
+    jnc ._tramp_9
+    jmp .HitLeftWall
+._tramp_9:
+
+    mov dx, bx
+    add dx, cx
+    dec dx                          ; y_bottom = top + height - 1
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitLeftWall
+
+    cmp byte [mario_form], 1
+    je .CheckLeftMid
+    jmp .MoveVertical
+.CheckLeftMid:
+    mov dx, bx
+    add dx, 16
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitLeftWall
+    jmp .MoveVertical
+
+.HitLeftWall:
+    shr si, 4
+    inc si
+    shl si, 4
+    sub si, 2
+    mov ax, si
+    shl ax, 4
+    mov [mario_x_fp], ax
+    mov word [mario_vx], 0
+    jmp .MoveVertical
+
+.CheckRightWall:
+    ; Moving Right: test right hitbox edge (AX + 13)
+    mov si, ax
+    add si, 13
+    push bx
+    push si
+    call GetTile
+    call IsTileSolid
+    jnc ._tramp_10
+    jmp .HitRightWall
+._tramp_10:
+
+    mov dx, bx
+    add dx, cx
+    dec dx
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitRightWall
+
+    cmp byte [mario_form], 1
+    je .CheckRightMid
+    jmp .MoveVertical
+.CheckRightMid:
+    mov dx, bx
+    add dx, 16
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitRightWall
+    jmp .MoveVertical
+
+.HitRightWall:
+    shr si, 4
+    shl si, 4
+    sub si, 14
+    mov ax, si
+    shl ax, 4
+    mov [mario_x_fp], ax
+    mov word [mario_vx], 0
+
+    ; --- 4. Move Vertically (Y Axis) & Resolve Floor / Ceiling ---
+.MoveVertical:
+    mov ax, [mario_vy]
+    add [mario_y_fp], ax
+
+    mov ax, [mario_x_fp]
+    sar ax, 4                       ; AX = whole X
+    mov bx, [mario_y_fp]
+    mov bl, bh
+    xor bh, bh                      ; BX = whole Y
+
+    mov cx, 16
+    cmp byte [mario_form], 1
+    jne .GotHeightY
+    mov cx, 32
+.GotHeightY:
+    cmp word [mario_vy], 0
+    jge .FallingOrGround
+    jmp .CheckCeiling
+.FallingOrGround:
+
+    ; Falling or standing: test feet at y_feet = BX + height
+    mov dx, bx
+    add dx, cx
+    mov si, ax
+    add si, 3                       ; Left foot
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .LandOnFloor
+
+    mov si, ax
+    add si, 12                      ; Right foot
+    push dx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .LandOnFloor
+
+    mov byte [on_ground], 0
+    jmp .CheckOverlaps
+
+.LandOnFloor:
+    shr dx, 4
+    shl dx, 4
+    sub dx, cx                      ; top_y = floor_y - height
+    mov ax, dx
+    mov ah, al
+    xor al, al
+    mov [mario_y_fp], ax
+    mov word [mario_vy], 0
+    mov byte [on_ground], 1
+    mov byte [stomp_chain], 0
+    jmp .CheckOverlaps
+
+.CheckCeiling:
+    ; Rising: test head at top Y (BX)
+    mov si, ax
+    add si, 8                       ; Center of Mario's head
+    push bx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitCeilingBlock
+
+    mov si, ax
+    add si, 3
+    push bx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitCeilingBlock
+
+    mov si, ax
+    add si, 12
+    push bx
+    push si
+    call GetTile
+    call IsTileSolid
+    jc .HitCeilingBlock
+    jmp .CheckOverlaps
+
+.HitCeilingBlock:
+    push bx
+    push si
+    call TriggerBlockFromBelow
+
+    mov ax, [mario_y_fp]
+    mov al, ah
+    xor ah, ah
+    shr ax, 4
+    inc ax
+    shl ax, 4
+    mov ah, al
+    xor al, al
+    mov [mario_y_fp], ax
+    mov word [mario_vy], 0
+
+    ; --- 5. Check Collectible Map Coins, Flag Pole & Pit Death ---
+.CheckOverlaps:
+    mov ax, [mario_x_fp]
+    sar ax, 4
+    mov bx, [mario_y_fp]
+    mov bl, bh
+    xor bh, bh
+
+    ; Check Pit Death: top of Mario passes below y >= 192 (Section 5.6)
+    cmp bx, PLAY_BOTTOM
+    jl .CheckTilesOverlap
+    mov byte [pit_death], 1
+    call TriggerMarioDeath
+    jmp .Done
+
+.CheckTilesOverlap:
+    mov si, ax
+    add si, 8
+    mov dx, bx
+    add dx, 8
+    push dx
+    push si
+    call GetTile
+    call HandleSpecialTile
+
+    cmp byte [game_state], STATE_PLAYING
+    je .StillPlaying
+    jmp .Done
+.StillPlaying:
+
+    cmp byte [mario_form], 1
+    jne .UpdateAnim
+    mov dx, bx
+    add dx, 24
+    push dx
+    push si
+    call GetTile
+    call HandleSpecialTile
+
+.UpdateAnim:
+    cmp word [mario_vx], 0
+    je .ResetAnim
+    inc byte [anim_timer]
+    jmp .Done
+.ResetAnim:
+    mov byte [anim_timer], 0
+
+.Done:
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+TriggerBlockFromBelow:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push si
+
+    mov si, [bp + 4]                ; hit_world_x
+    mov bx, [bp + 6]                ; hit_world_y
+
+    push bx
+    push si
+    call GetTile
+
+    cmp al, T_BRICK
+    je .HitBrick
+    cmp al, T_QBLOCK_COIN
+    je .HitCoinBlock
+    cmp al, T_QBLOCK_MUSH
+    jne ._tramp_11
+    jmp .HitMushBlock
+._tramp_11:
+    jmp .Done
+
+.HitBrick:
+    cmp byte [mario_hp], 2
+    je ._tramp_12
+    jmp .Done
+._tramp_12:
+    push word T_SKY
+    push bx
+    push si
+    call SetTile
+    push word 50
+    call AddScore
+    jmp .Done
+
+.HitCoinBlock:
+    push word T_EMPTY
+    push bx
+    push si
+    call SetTile
+    push word 200
+    call AddScore
+    call AwardCoin
+
+    and si, 0FFF0h                  ; Align popping coin to block's tile X
+    mov [pop_x], si
+    mov ax, bx
+    and ax, 0FFF0h
+    sub ax, 12
+    mov [pop_y], ax
+    mov word [pop_vy], -5
+    mov byte [pop_timer], 14
+    mov byte [pop_active], 1
+    jmp .Done
+
+.HitMushBlock:
+    push word T_EMPTY
+    push bx
+    push si
+    call SetTile
+
+    and si, 0FFF0h
+    mov ax, si
+    shl ax, 4
+    mov [mush_x_fp], ax
+
+    mov ax, bx
+    and ax, 0FFF0h
+    sub ax, 16                      ; Spawn directly on top of the hit block
+    mov ah, al
+    xor al, al
+    mov [mush_y_fp], ax
+    mov word [mush_vx], MUSHROOM_SPD
+    mov word [mush_vy], 0
+    mov byte [mush_active], 1
+
+.Done:
+    pop si
+    pop bx
+    pop ax
+    pop bp
+    ret 4
+
+HandleSpecialTile:
+    push ax
+    push bx
+
+    cmp al, T_COIN
+    je .CollectCoin
+    cmp al, T_FLAG
+    je .TouchFlagPole
+    jmp .Done
+
+.CollectCoin:
+    push word T_SKY
+    push dx
+    push si
+    call SetTile
+    push word 200
+    call AddScore
+    call AwardCoin
+    jmp .Done
+
+.TouchFlagPole:
+    mov ax, [mario_y_fp]
+    mov al, ah
+    xor ah, ah
+    add ax, 15
+    cmp byte [mario_form], 1
+    jne .GotFeetY
+    add ax, 16
+.GotFeetY:
+    shr ax, 4                       ; Map row of Mario's feet (2..8)
+    cmp ax, 3
+    jle .Pts5000
+    cmp ax, 4
+    je .Pts2000
+    cmp ax, 5
+    je .Pts800
+    cmp ax, 7
+    jle .Pts400
+    mov bx, 100
+    jmp .AwardFlag
+.Pts5000:
+    mov bx, 5000
+    jmp .AwardFlag
+.Pts2000:
+    mov bx, 2000
+    jmp .AwardFlag
+.Pts800:
+    mov bx, 800
+    jmp .AwardFlag
+.Pts400:
+    mov bx, 400
+
+.AwardFlag:
+    push bx
+    call AddScore
+
+    and si, 0FFF0h
+    sub si, 4
+    mov ax, si
+    shl ax, 4
+    mov [mario_x_fp], ax
+    mov word [mario_vx], 0
+    mov word [mario_vy], 0
+    mov byte [win_phase], 0
+    mov word [state_timer], 45
+    mov byte [game_state], STATE_WIN_SEQ
+
+.Done:
+    pop bx
+    pop ax
+    ret
+
+GrowToSuperMario:
+    cmp byte [mario_hp], 2
+    je .AlreadySuper
+    mov byte [mario_hp], 2
+    mov byte [mario_form], 1
+    sub word [mario_y_fp], 1000h    ; Move top up by 16.0 pixels (feet fixed)
+.AlreadySuper:
+    ret
+
+HurtMario:
+    cmp byte [invuln_timer], 0
+    ja .Done
+
+    cmp byte [mario_hp], 2
+    jne .KillSmallMario
+
+    mov byte [mario_hp], 1
+    mov byte [mario_form], 0
+    add word [mario_y_fp], 1000h
+    mov byte [invuln_timer], INVULN_TICKS
+    jmp .Done
+
+.KillSmallMario:
+    mov byte [pit_death], 0
+    call TriggerMarioDeath
+
+.Done:
+    ret
+
+TriggerMarioDeath:
+    mov byte [mario_hp], 1
+    mov byte [mario_form], 0
+    mov word [mario_vx], 0
+    mov word [state_timer], 45      ; 1.5 seconds death animation
+    cmp byte [pit_death], 1
+    je .SkipHop
+    mov word [mario_vy], 0FB80h     ; Upward hop (-4.5 px/frame)
+    jmp .SetState
+.SkipHop:
+    mov word [mario_vy], 0080h
+.SetState:
+    mov byte [game_state], STATE_DYING
+    ret
+
