@@ -3465,3 +3465,327 @@ DrawHUD:
     pop bx
     pop ax
     ret
+
+; ==============================================================================
+; MODULE 14 & 15: GAME STATE HANDLERS, RESET & END SEQUENCES
+; ==============================================================================
+
+ResetLevel:
+    push cx
+    push si
+    push di
+    push es
+
+    call ResetMap
+
+    push ds
+    pop es
+    mov si, init_enemies
+    mov di, enemies
+    mov cx, MAX_ENEMIES * ENEMY_REC_SIZE
+    rep movsb
+
+    mov word [mario_x_fp], 0200h    ; 32.0 px (12.4 fixed point)
+    mov word [mario_y_fp], 9000h    ; 144.0 px (8.8 fixed point)
+    mov word [mario_vx], 0
+    mov word [mario_vy], 0
+    mov byte [mario_hp], 1
+    mov byte [mario_form], 0
+    mov byte [mario_facing], 0
+    mov byte [on_ground], 1
+    mov byte [invuln_timer], 0
+    mov byte [stomp_chain], 0
+    mov byte [pit_death], 0
+
+    mov byte [mush_active], 0
+    mov byte [pop_active], 0
+    mov word [camera_x], 0
+    mov word [game_time], START_TIME
+    mov byte [sec_counter], 0
+
+    pop es
+    pop di
+    pop si
+    pop cx
+    ret
+
+NewGame:
+    mov word [score_lo], 0
+    mov word [score_hi], 0
+    mov byte [coins], 0
+    mov byte [lives], START_LIVES
+    call ResetLevel
+    ret
+
+DoStateTitle:
+    call WaitNextTick
+
+    mov al, [keys + KEY_UP]
+    cmp al, [prev_up]
+    mov [prev_up], al
+    je .CheckDown
+    cmp al, 1
+    jne .CheckDown
+    xor byte [menu_choice], 1
+
+.CheckDown:
+    mov al, [keys + KEY_DOWN]
+    cmp al, [prev_down]
+    mov [prev_down], al
+    je .CheckEsc
+    cmp al, 1
+    jne .CheckEsc
+    xor byte [menu_choice], 1
+
+.CheckEsc:
+    mov al, [keys + KEY_ESC]
+    cmp al, [prev_esc]
+    mov [prev_esc], al
+    je .CheckEnter
+    cmp al, 1
+    jne .CheckEnter
+    mov byte [game_state], STATE_EXIT
+    ret
+
+.CheckEnter:
+    mov al, [keys + KEY_ENTER]
+    cmp al, [prev_enter]
+    mov [prev_enter], al
+    je .RenderTitle
+    cmp al, 1
+    jne .RenderTitle
+
+    cmp byte [menu_choice], 0
+    jne .ChooseExit
+    call NewGame
+    mov byte [game_state], STATE_PLAYING
+    ret
+.ChooseExit:
+    mov byte [game_state], STATE_EXIT
+    ret
+
+.RenderTitle:
+    push word C_SKY
+    call ClearBuffer
+
+    push word C_LGREEN
+    push word 4
+    push word SCREEN_W
+    push word 168
+    push word 0
+    call FillRect
+    push word C_BROWN
+    push word 28
+    push word SCREEN_W
+    push word 172
+    push word 0
+    call FillRect
+
+    push word C_RED
+    push word 42
+    push word 240
+    push word 24
+    push word 40
+    call FillRect
+    push word C_WHITE
+    push word 42
+    push word 240
+    push word 24
+    push word 40
+    call DrawRectOutline
+
+    push word C_YELLOW
+    push word str_title_banner
+    push word 36
+    push word 76
+    call DrawString
+
+    push word C_WHITE
+    push word str_title_sub
+    push word 52
+    push word 116
+    call DrawString
+
+    push word C_TRANS
+    push word 54
+    push word 148
+    push word 84
+    push word 86
+    call FillRect
+    push word C_WHITE
+    push word 54
+    push word 148
+    push word 84
+    push word 86
+    call DrawRectOutline
+
+    mov ax, C_WHITE
+    mov bx, C_YELLOW
+    cmp byte [menu_choice], 0
+    jne .DrawStartOpt
+    xchg ax, bx
+.DrawStartOpt:
+    push ax
+    push word str_start
+    push word 96
+    push word 124
+    call DrawString
+
+    push bx
+    push word str_exit
+    push word 116
+    push word 124
+    call DrawString
+
+    mov dx, 96
+    cmp byte [menu_choice], 0
+    je .DrawCursor
+    mov dx, 116
+.DrawCursor:
+    push word C_YELLOW
+    push word str_cursor
+    push dx
+    push word 106
+    call DrawString
+
+    push word 0
+    push word 16
+    push word spr_mario_stand
+    push word 152
+    push word 36
+    call DrawSprite
+
+    push word 0
+    push word 16
+    push word spr_goomba_walk
+    push word 152
+    push word 268
+    call DrawSprite
+
+    push word C_YELLOW
+    push word str_controls
+    push word 190
+    push word 4
+    call DrawString
+
+    call FlipBuffer
+    ret
+
+DoStatePlaying:
+    call WaitNextTick
+
+    mov al, [keys + KEY_P]
+    cmp al, [prev_p]
+    mov [prev_p], al
+    je .CheckEscPlay
+    cmp al, 1
+    jne .CheckEscPlay
+    mov byte [game_state], STATE_PAUSED
+    ret
+
+.CheckEscPlay:
+    mov al, [keys + KEY_ESC]
+    cmp al, [prev_esc]
+    mov [prev_esc], al
+    je .StepPhysics
+    cmp al, 1
+    jne .StepPhysics
+    mov byte [game_state], STATE_TITLE
+    ret
+
+.StepPhysics:
+    call UpdateMario
+    cmp byte [game_state], STATE_PLAYING
+    je .AfterMario
+    jmp .Done
+.AfterMario:
+
+    call UpdateMushroom
+    call UpdatePopCoin
+    call UpdateEnemies
+    cmp byte [game_state], STATE_PLAYING
+    je .AfterEnemies
+    jmp .Done
+.AfterEnemies:
+
+    inc byte [hurry_blink]
+    cmp byte [invuln_timer], 0
+    je .TickClock
+    dec byte [invuln_timer]
+
+.TickClock:
+    inc byte [sec_counter]
+    cmp byte [sec_counter], FPS_RATE
+    jb .StepCamera
+    mov byte [sec_counter], 0
+    cmp word [game_time], 0
+    je .TimeExpired
+    dec word [game_time]
+    jnz .StepCamera
+
+.TimeExpired:
+    mov byte [pit_death], 0
+    call TriggerMarioDeath
+    ret
+
+.StepCamera:
+    call UpdateCamera
+    call RenderGameplayFrame
+    call FlipBuffer
+
+.Done:
+    ret
+
+DoStatePaused:
+    call WaitNextTick
+
+    mov al, [keys + KEY_P]
+    cmp al, [prev_p]
+    mov [prev_p], al
+    je .CheckEscPause
+    cmp al, 1
+    jne .CheckEscPause
+    mov byte [game_state], STATE_PLAYING
+    ret
+
+.CheckEscPause:
+    mov al, [keys + KEY_ESC]
+    cmp al, [prev_esc]
+    mov [prev_esc], al
+    je .RenderPause
+    cmp al, 1
+    jne .RenderPause
+    mov byte [game_state], STATE_TITLE
+    ret
+
+.RenderPause:
+    call RenderGameplayFrame
+
+    push word C_TRANS
+    push word 48
+    push word 292
+    push word 76
+    push word 14
+    call FillRect
+
+    push word C_WHITE
+    push word 48
+    push word 292
+    push word 76
+    push word 14
+    call DrawRectOutline
+
+    push word C_YELLOW
+    push word str_paused
+    push word 88
+    push word 116
+    call DrawString
+
+    push word C_WHITE
+    push word str_resume
+    push word 106
+    push word 20
+    call DrawString
+
+    call FlipBuffer
+    ret
