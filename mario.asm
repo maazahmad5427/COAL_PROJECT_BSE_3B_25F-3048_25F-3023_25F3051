@@ -827,3 +827,379 @@ WaitNextTick:
     pop ax
     ret
 
+; ==============================================================================
+; MODULE 2 & 5: LOW-LEVEL GRAPHICS & FRAME BUFFER PROCEDURES (STACK PARAMS)
+; ==============================================================================
+
+ClearBuffer:
+    push bp
+    mov bp, sp
+    push ax
+    push cx
+    push di
+    push es
+
+    mov es, [buf_seg]
+    xor di, di
+    mov al, [bp + 4]
+    mov ah, al                      ; Duplicate color into AH for word writes
+    mov cx, 32000                   ; 64,000 bytes / 2 = 32,000 words
+    rep stosw
+
+    pop es
+    pop di
+    pop cx
+    pop ax
+    pop bp
+    ret 2
+
+FlipBuffer:
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+
+    mov ax, 0A000h
+    mov es, ax
+    mov ds, [cs:buf_seg]
+    xor si, si
+    xor di, di
+    mov cx, 32000
+    rep movsw
+
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
+
+PutPixel:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push di
+    push es
+
+    mov ax, [bp + 4]                ; x
+    cmp ax, 0
+    jge ._tramp_1
+    jmp .Done
+._tramp_1:
+    cmp ax, SCREEN_W
+    jl ._tramp_2
+    jmp .Done
+._tramp_2:
+
+    mov bx, [bp + 6]                ; y
+    cmp bx, 0
+    jl .Done
+    cmp bx, SCREEN_H
+    jge .Done
+
+    ; Compute offset = y * 320 + x = (y << 8) + (y << 6) + x
+    mov di, bx
+    shl di, 8
+    shl bx, 6
+    add di, bx
+    add di, ax
+
+    mov es, [buf_seg]
+    mov al, [bp + 8]
+    mov [es:di], al
+
+.Done:
+    pop es
+    pop di
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
+FillRect:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    mov ax, [bp + 4]                ; x
+    mov bx, [bp + 6]                ; y
+    mov cx, [bp + 8]                ; w
+    mov dx, [bp + 10]               ; h
+
+    ; Clip left edge (x < 0)
+    cmp ax, 0
+    jge .ClipRight
+    add cx, ax
+    xor ax, ax
+.ClipRight:
+    cmp cx, 0
+    jg ._tramp_3
+    jmp .Done
+._tramp_3:
+    mov si, ax
+    add si, cx
+    cmp si, SCREEN_W
+    jle .ClipTop
+    mov cx, SCREEN_W
+    sub cx, ax
+    jg ._tramp_4
+    jmp .Done
+._tramp_4:
+
+    ; Clip top edge (y < 0)
+.ClipTop:
+    cmp bx, 0
+    jge .ClipBottom
+    add dx, bx
+    xor bx, bx
+.ClipBottom:
+    cmp dx, 0
+    jg ._tramp_5
+    jmp .Done
+._tramp_5:
+    mov si, bx
+    add si, dx
+    cmp si, SCREEN_H
+    jle .Draw
+    mov dx, SCREEN_H
+    sub dx, bx
+    jle .Done
+
+.Draw:
+    ; DI = y * 320 + x
+    mov di, bx
+    shl di, 8
+    shl bx, 6
+    add di, bx
+    add di, ax
+
+    mov es, [buf_seg]
+    mov al, [bp + 12]
+.RowLoop:
+    push cx
+    push di
+    rep stosb
+    pop di
+    pop cx
+    add di, SCREEN_W
+    dec dx
+    jnz .RowLoop
+
+.Done:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+DrawRectOutline:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+
+    mov ax, [bp + 4]                ; x
+    mov bx, [bp + 6]                ; y
+    mov cx, [bp + 8]                ; w
+    mov dx, [bp + 10]               ; h
+    mov si, [bp + 12]               ; color
+
+    ; Top edge
+    push si
+    push word 1
+    push cx
+    push bx
+    push ax
+    call FillRect
+
+    ; Bottom edge
+    push si
+    push word 1
+    push cx
+    push bx
+    add word [esp], dx
+    dec word [esp]
+    push ax
+    call FillRect
+
+    ; Left edge
+    push si
+    push dx
+    push word 1
+    push bx
+    push ax
+    call FillRect
+
+    ; Right edge
+    push si
+    push dx
+    push word 1
+    push bx
+    push ax
+    add word [esp], cx
+    dec word [esp]
+    call FillRect
+
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+DrawSprite:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    mov es, [buf_seg]
+    mov si, [bp + 8]                ; Bitmap pointer
+    xor dx, dx                      ; Current row (0 .. height-1)
+
+.RowLoop:
+    cmp dx, [bp + 10]
+    jl .RowActive
+    jmp .Done
+.RowActive:
+
+    ; Compute screen Y for this row and clip against [0, SCREEN_H)
+    mov bx, [bp + 6]
+    add bx, dx
+    cmp bx, 0
+    jge .CheckBottomY
+    jmp .NextRow
+.CheckBottomY:
+    cmp bx, SCREEN_H
+    jl .ValidRowY
+    jmp .NextRow
+.ValidRowY:
+
+    ; Compute destination row base offset = screen_y * 320
+    mov di, bx
+    shl di, 8
+    shl bx, 6
+    add di, bx
+
+    xor cx, cx                      ; Current column (0 .. 15)
+.ColLoop:
+    cmp cx, 16
+    jl ._tramp_6
+    jmp .NextRow
+._tramp_6:
+
+    ; Compute screen X for this pixel and clip against [0, SCREEN_W)
+    mov ax, [bp + 4]
+    add ax, cx
+    cmp ax, 0
+    jl .NextCol
+    cmp ax, SCREEN_W
+    jge .NextCol
+
+    ; Source column = CX (normal) or 15 - CX (mirrored)
+    mov bx, cx
+    cmp word [bp + 12], 0
+    je .FetchPixel
+    mov bx, 15
+    sub bx, cx
+
+.FetchPixel:
+    mov bl, [si + bx]
+    cmp bl, C_TRANS                 ; Color 0 is transparent
+    je .NextCol
+
+    push di
+    add di, ax
+    mov [es:di], bl
+    pop di
+
+.NextCol:
+    inc cx
+    jmp .ColLoop
+
+.NextRow:
+    add si, 16                      ; Advance bitmap pointer by 16 bytes
+    inc dx
+    jmp .RowLoop
+
+.Done:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+DrawIcon8x8:
+    push bp
+    mov bp, sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    mov es, [buf_seg]
+    mov si, [bp + 8]
+    mov bx, [bp + 6]
+    mov di, bx
+    shl di, 8
+    shl bx, 6
+    add di, bx
+    add di, [bp + 4]
+
+    mov dx, 8
+.Row:
+    xor bx, bx
+.Col:
+    mov al, [si + bx]
+    cmp al, C_TRANS
+    je .Skip
+    mov [es:di + bx], al
+.Skip:
+    inc bx
+    cmp bx, 8
+    jl .Col
+    add si, 8
+    add di, SCREEN_W
+    dec dx
+    jnz .Row
+
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
