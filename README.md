@@ -49,12 +49,10 @@ nasm mario.asm -o mario.com
 **Run in DOSBox:**
 
 ```
-mount c C:\path\to\project
+mount c C:\assembly\coal project\COAL_PROJECT_BSE_3B_25F-3048_25F-3023_25F3051
 c:
 mario.com
 ```
-
-(Replace `C:\path\to\project` with the folder that contains `mario.com`.)
 
 ### Controls
 
